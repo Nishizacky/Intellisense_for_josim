@@ -8,30 +8,30 @@ import * as util from './util';
 import * as zstd from 'zstd.ts';
 
 
+// 個別の let 宣言を廃止し、1つのオブジェクトにまとめます
+let extConfig = {
+    saveImage: { Format: 'png', Width: 800, Height: 600, fontsize: 12 },
+    tmpFiles: { saveCount: 10, compress: false },
+    graph: { timescale: 'ns' },
+    preview: { reuseWindow: 'reuse' }
+};
 function load_config() {
-    saveImage = vscode.workspace.getConfiguration('saveImage');
-    toImageFormat = saveImage.get('Format');
-    downloadImageWidth = saveImage.get('Width');
-    downloadImageHeight = saveImage.get('Height')
-    downloadImageFontSize = saveImage.get('fontsize')
-    tmpFiles = vscode.workspace.getConfiguration("tmpFiles")
-    saveCount = tmpFiles.get("saveCount")
-    graphConfig = vscode.workspace.getConfiguration("graph")
-    prefixUnit = graphConfig.get("timescale") as string
-    preview = vscode.workspace.getConfiguration("preview")
-    reuseWindow = vscode.workspace.getConfiguration("preview").get("reuseWindow")
+    // 取得したい設定の「第一階層のキー」を列挙
+    const sectionList = ['saveImage', 'tmpFiles', 'graph', 'preview'] as const;
+
+    for (const section of sectionList) {
+        const workspaceConfig = vscode.workspace.getConfiguration(section);
+        
+        // extConfig の初期定義にあるキー（Format, Width など）を自動でループ取得
+        for (const key of Object.keys(extConfig[section])) {
+            const value = workspaceConfig.get(key);
+            if (value !== undefined) {
+                // @ts-expect-error 動的アクセスのための型エラー抑制
+                extConfig[section][key] = value;
+            }
+        }
+    }
 }
-let saveImage = vscode.workspace.getConfiguration('saveImage');
-let toImageFormat = saveImage.get('Format');
-let downloadImageWidth = saveImage.get('Width');
-let downloadImageHeight = saveImage.get('Height')
-let downloadImageFontSize = saveImage.get('fontsize')
-let tmpFiles = vscode.workspace.getConfiguration("tmpFiles")
-let saveCount = tmpFiles.get("saveCount")
-let graphConfig = vscode.workspace.getConfiguration("graph")
-let prefixUnit = graphConfig.get("timescale") as string
-let preview = vscode.workspace.getConfiguration("preview")
-let reuseWindow = preview.get("reuseWindow")
 
 let josimProcessPid = [] as number[]
 let currentWebviewPanel: vscode.WebviewPanel | undefined;
@@ -49,7 +49,7 @@ export async function showSimulationResult(uri: vscode.Uri, previewFlag: boolean
     } else {
         let tmp = await util.getFileNamesInFolder(path.join(path.dirname(fspath), "josim_resultCSV"))
         console.log(tmp);
-        
+
         util.autoDeleteTmpFiles(tmp)
         //マージンを取る時もこれより下の部分を書き換えれば対応できる。
         return vscode.window.withProgress({
@@ -74,7 +74,7 @@ export async function showSimulationResult(uri: vscode.Uri, previewFlag: boolean
             progress.report({ increment: 10, message: "Simulation progressing" });
             let resultFilePath = await simulation_exec(fspath);
             progress.report({ increment: 20, message: "Exporting output file" });
-            let result_html = await simulationResult2html(resultFilePath,progress);
+            let result_html = await simulationResult2html(resultFilePath, progress);
             if (previewFlag) {
                 progress.report({ increment: 80, message: "Loading HTML" });
                 ShowPlotDraw(result_html, fspath)
@@ -128,8 +128,7 @@ function ShowPlotDraw(result_html: any, filename: any) {
     let name = path.parse(filename).name
     const panelTitle = `Plot-result: ${name}`
     // 既存のパネルがある場合はHTMLを更新
-    reuseWindow = preview.get("reuseWindow")
-    if (currentWebviewPanel != undefined && reuseWindow == "reuse") {
+    if (currentWebviewPanel != undefined && extConfig.preview.reuseWindow == "reuse") {
         setTimeout(() => {
             if (currentWebviewPanel != undefined) {
                 currentWebviewPanel.title = panelTitle;
@@ -138,7 +137,7 @@ function ShowPlotDraw(result_html: any, filename: any) {
             }
         }, 150)
         allWebviewPanels.push(currentWebviewPanel);
-    } else if (reuseWindow == "create" || currentWebviewPanel == undefined) {
+    } else if (extConfig.preview.reuseWindow == "create" || currentWebviewPanel == undefined) {
         // 新しいパネルを作成
         currentWebviewPanel = vscode.window.createWebviewPanel(
             "plotData",
@@ -155,7 +154,7 @@ function ShowPlotDraw(result_html: any, filename: any) {
         currentWebviewPanel.webview.html = result_html;
         allWebviewPanels.push(currentWebviewPanel);
     } else {
-        preview.update("reuseWindow", "")
+        vscode.workspace.getConfiguration('preview').update('reuseWindow', '', vscode.ConfigurationTarget.Workspace);
     }
 
     currentWebviewPanel.onDidDispose(() => {
@@ -208,13 +207,14 @@ async function simulationResult2html(csvFilePath: any, progress: any) {
     const currentTitle = "Current [A]"
     const voltageTitle = "Voltage [V]"
     load_config()
-    const xaxisLabelPrefixUnit = prefixUnit.substr(0, 1)
+    let toImageFormat = extConfig.saveImage.Format
+    const xaxisLabelPrefixUnit = extConfig.graph.timescale
     const xaxis = {
         title: "Time [" + xaxisLabelPrefixUnit + "s]",
     }
     const font = {
         family: "Times New Roman",
-        size: downloadImageFontSize
+        size: extConfig.saveImage.Format
     }
     let layout = (unit: any) => {
         return {
@@ -360,14 +360,40 @@ async function simulationResult2html(csvFilePath: any, progress: any) {
         htmlScript += vonltageDataScript
         divScript += `<div id="voltagePlot"></div><button onclick="saveAsImage('voltagePlot')">↑Save as ${toImageFormat}</button>`
     }
-    progress.report({ increment: 70, message: "Compressing data" });
-    let compressedData64 = "";
-    try{
-        const compressedData = await zstd.compress({ input: JSON.stringify(data) , compressLevel: 2});
-        compressedData64 = compressedData.toString('base64');
-    }catch(e){
-        vscode.window.showErrorMessage("Compression failed: " + (e instanceof Error ? e.message : String(e)));
+
+    let dataEmbeddingScript = "";
+    let fzstdScriptTag = "";
+
+    if (extConfig.tmpFiles.compress) {
+        // 圧縮モード: zstdで圧縮してBase64文字列として埋め込み、フロントエンドで解凍
+        progress.report({ increment: 70, message: "Compressing data with zstd" });
+        let compressedData64 = "";
+        try {
+            const compressedData = await zstd.compress({ input: JSON.stringify(data), compressLevel: 2 });
+            compressedData64 = compressedData.toString('base64');
+        } catch (e) {
+            vscode.window.showErrorMessage("Compression failed: " + (e instanceof Error ? e.message : String(e)));
+        }
+
+        // 圧縮時はライブラリの読み込みタグと、解凍スクリプトをセット
+        fzstdScriptTag = `<script src="https://unpkg.com/fzstd"></script><script src="https://cdn.jsdelivr.net/npm/fzstd/umd/index.js"></script>`;
+        dataEmbeddingScript = `
+            const compressedData64 = '${compressedData64}';
+            const binStr = atob(compressedData64);
+            const charCodes = new Uint8Array(binStr.length);
+            for(let i=0; i<binStr.length; i++) charCodes[i] = binStr.charCodeAt(i);
+            const decompressed = new TextDecoder().decode(fzstd.decompress(charCodes));
+            const data = JSON.parse(decompressed);
+        `;
+    } else {
+        // 平文モード: ライブラリは読み込まず、直接JSONとしてオブジェクトを埋め込む
+        progress.report({ increment: 70, message: "Embedding plain text data" });
+        fzstdScriptTag = ""; // タグを空にする
+        dataEmbeddingScript = `
+            const data = ${JSON.stringify(data)};
+        `;
     }
+
     let selectData = `Plotly.newPlot("mixPlot",${JSON.stringify([])},${JSON.stringify(layout(unit))},${JSON.stringify(config)});`;
     htmlScript += selectData;
     let mixDataScript = `function rewritePlot(){var xname=document.getElementById("xaxisSelect").value;var yname=document.getElementById("yaxisSelect").value;var xData,yData;for(var i=0;i<data.length;i++){if(data[i].name==xname){xData=data[i].y} if(data[i].name==yname){yData=data[i].y}} var trace={x:xData,y:yData,type:'scatter'};var layout={xaxis:{title:xname},yaxis:{title:yname}};Plotly.newPlot('mixPlot',[trace],layout,${JSON.stringify(config)})};`;
@@ -384,11 +410,12 @@ async function simulationResult2html(csvFilePath: any, progress: any) {
         script: htmlScript,
         div: divScript
     }
-    const saveImageConfig = `{format: '${toImageFormat}' , width: ${downloadImageWidth}, height: ${downloadImageHeight}}`
-    const result_html = `<!doctype html><script src="https://cdn.mathjax.org/mathjax/latest/MathJax.js?config=TeX-AMS-MML_SVG"></script><script src=https://cdn.plot.ly/plotly-latest.min.js></script><script src=https://unpkg.com/fzstd></script><script src=https://cdn.jsdelivr.net/npm/fzstd/umd/index.js></script>${showdata.div}<script>const compressedData64='${compressedData64}';const binStr=atob(compressedData64);const charCodes=new Uint8Array(binStr.length);for(let i=0;i<binStr.length;i++)charCodes[i]=binStr.charCodeAt(i);const decompressed=new TextDecoder().decode(fzstd.decompress(charCodes));const data=JSON.parse(decompressed);${showdata.script} function saveAsImage(id){var plotlyGraph=document.getElementById(id);Plotly.toImage(plotlyGraph,${saveImageConfig}).then(function(url){var a=document.createElement('a');a.href=url;a.download='plot.${toImageFormat}';a.click()})}</script>`;
+    const saveImageConfig = `{format: '${toImageFormat}' , width: ${extConfig.saveImage.Width}, height: ${extConfig.saveImage.Height}}`
+
+    const result_html = `<!doctype html><script src="https://cdn.mathjax.org/mathjax/latest/MathJax.js?config=TeX-AMS-MML_SVG"></script><script src=https://cdn.plot.ly/plotly-latest.min.js></script>${fzstdScriptTag}${showdata.div}<script>${dataEmbeddingScript}${showdata.script} function saveAsImage(id){var plotlyGraph=document.getElementById(id);Plotly.toImage(plotlyGraph,${saveImageConfig}).then(function(url){var a=document.createElement('a');a.href=url;a.download='plot.${toImageFormat}';a.click()})}</script>`;
+
     const outputHtmlPath = csvFilePath.replace(".csv", ".html");
     progress.report({ increment: 80, message: "Writing HTML file" });
     fs.writeFileSync(outputHtmlPath, result_html.replace("<!DOCTYPE html>\n", ""));
     return result_html
 }
-

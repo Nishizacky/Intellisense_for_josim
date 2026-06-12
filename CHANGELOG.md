@@ -1,4 +1,20 @@
 # Change Log
+## [0.8.0] - 2026-06-13
+
+### Added
+- Dynamic HTML Compression: Implemented the `tmpFiles.compress` feature using `zstd.ts`. Users can now choose to compress output HTML graphics to save ~90% disk space (approx. 1/10 original size) or embed data as standard plain-text JSON.
+- Robust Tokenizer for Formatting: Introduced a dedicated `tokenizeLine` function in the formatter to prevent layouts from breaking when handling nested spaces within parentheses (e.g., `pwl(...)`).
+- Comprehensive Syntax Highlighting (`josim.tmLanguage.json`):
+  - Added a `#numbers` pattern to reliably highlight floating points, exponents (`e-9`), and SPICE unit suffixes (`p`, `u`, `n`, etc.).
+
+### Changed
+- Centralized Extension Configuration: Deprecated loose global configuration variables in favor of a clean, structured `extConfig` mapping literal. Configuration values are now dynamically refreshed per simulation cycle.
+- Dependency Clean Up: Completely uninstalled the deprecated legacy `vscode` core module and `vscode-test` package to eradicate severe nested security vulnerabilities.
+- Upgraded Dependencies: Modernized toolchains to their latest major editions
+
+### Fixed
+- Cross-Platform End-Of-Line Handling: Resolved potential line-alignment issues in the formatter by dynamically analyzing the workspace document's carriage format (`LF` vs `CRLF`).
+
 ## [0.7.2]
 - Fixed an issue where HTML output processing would time out when the sample count was extremely large.
 ## [0.7.1]
